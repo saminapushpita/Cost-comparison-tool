@@ -1,0 +1,751 @@
+# app.R
+library(shiny)
+library(DT)
+library(dplyr)
+library(ggplot2)
+library(scales)
+library(openxlsx)
+
+# Helper to convert percent inputs (user types 20 for 20)
+pct <- function(x) { if (is.null(x) || x == "") 0 else as.numeric(x) / 100 }
+
+ui <- fluidPage(
+  tags$head(tags$style(HTML("
+    .red-input .control-label { color: #b22222; font-weight: 700; }
+    .blue-input .control-label { color: #0b5394; font-weight: 700; }
+    .note { font-size:12px; color:#666; margin-top:6px; }
+    .box { border:1px solid #e1e1e1; border-radius:8px; padding:12px; margin-bottom:12px; background:#fff; }
+    .section-title { font-weight:700; margin-top:8px; margin-bottom:4px; }
+  "))),
+  titlePanel("An online, open access cost comparison tool for presumptive tuberculosis testing using low complexity automated nucleic acid amplification tests (LCaNAAT) and near point of care (NPOCs) molecular tests"),
+ 
+  
+  # ---- Short blurb under the title ----
+  tags$p(
+    "This tool was developed to support national tuberculosis (TB) control program managers in comparing the costs and estimating the potential cost savings of different diagnostic strategies and thus guide procurement and budget decisions. Specifically, it facilitates the estimation of the costs of testing presumptive TB cases using either near-point-of-care (NPOC) devices (such as MiniDock) or low-complexity automated nucleic acid amplification tests (LCaNAATs) such as Xpert MTB/RIF Ultra.",
+    style = "font-size:14px; color:#555; margin-bottom:25px;"
+  ),
+  
+  
+  sidebarLayout(
+    sidebarPanel(width = 4,
+                 # Inputs (red)
+                 div(class="red-input",
+                     h4("Country & Basic Info"),
+                     textInput("country", "Country or setting", value = "Example Country")
+                 ),
+                 tags$hr(),
+                 
+                 div(class="red-input",
+                     h4("Baseline infrastructure"),
+                     numericInput("LCaNAAT_modules", "Total LCaNAAT modules/channels available", value = NULL, min = 0, step = 1),
+                     numericInput("microscopy_sites", "Number of microscopy sites without molecular testing", value = NULL, min = 0, step = 1)
+                 ),
+                 tags$hr(),
+                 
+                 div(class="red-input",
+                     h4("Local epidemiology"),
+                     numericInput("presumptive_tests", "Presumptive TB tests done in a year", value = NULL, min = 0, step = 1),
+                     numericInput("presumptive_tests_mwrd", "Presumptive tests with molecular testing", value = NULL, min = 0, step = 1),
+                     numericInput("tb_cases", "Total diagnosed TB cases (bacteriologically confirmed)", value = NULL, min = 0, step = 1)
+                 ),
+                 tags$hr(),
+                 
+                 div(class="red-input",
+                     h4("LCaNAAT device & consumable costs"),
+                     numericInput("price_module", "Price per cartridge (USD)", value = 7.97, min = 0, step = 0.01),
+                     numericInput("service_module", "Annual service per LCaNAAT device (USD)", value = 725, min = 0, step = 1),
+                     numericInput("error_LCaNAAT_pct", "Error rate LCaNAAT (%)", value = 5, min = 0, max = 100, step = 0.1),
+                     numericInput("LCaNAAT_4mod_cost", "4 module LCaNAAT device (USD)", value = 19000, min = 0, step = 1),
+                     numericInput("install_per_machine", "Installation charge per LCaNAAT machine (USD)", value = 2000, min = 0, step = 1)
+                 ),
+                 tags$hr(),
+                 
+                 # Assumptions (moved)
+                 div(class="red-input",
+                     h4("Assumptions used for additional costs"),
+                     numericInput("pct_referred", "Percent of samples referred to molecular testing site (%)", value = NULL, min = 0, max = 100, step = 0.1),
+                     numericInput("pct_referred_mol",
+                                  "Percent of samples referred to molecular testing site after NPOC rollout (%)",
+                                  value = NULL, min = 0, max = 100, step = 0.1),
+                     numericInput("avg_transport_cost", "Average sample transportation cost (USD)", value = NULL, min = 0, step = 0.01),
+                     numericInput("import_module_pct", "Approximate % import charge over baseline cartridge cost", value = NULL, min = 0, max = 100, step = 0.1),
+                     numericInput("storage_module_pct", "Approximate % storage/distribution over baseline cartridge cost", value = NULL, min = 0, max = 100, step = 0.1),
+                     numericInput("import_machine_pct", "Approximate % import charge over baseline device cost", value = NULL, min = 0, max = 100, step = 0.1),
+                     numericInput("storage_machine_pct", "Approximate % storage/distribution over baseline device cost", value = NULL, min = 0, max = 100, step = 0.1)
+                 ),
+                 tags$hr(),
+                 
+                 # Targets
+                 div(class="red-input",
+                     h4("Testing targets"),
+                     numericInput("target_y1", "Target presumptive tests Year 1 (Current trend)", value = NULL, min = 0, step = 1),
+                     numericInput("target_y2", "Target presumptive tests Year 2 (Current trend)", value = NULL, min = 0, step = 1),
+                     numericInput("target_y3", "Target presumptive tests Year 3 (Current trend)", value = NULL, min = 0, step = 1),
+                     
+                     numericInput("target_y1_s2", "Target presumptive tests Year 1 (Ambitious)", value =NULL, min = 0, step = 1),
+                     numericInput("target_y2_s2", "Target presumptive tests Year 2 (Ambitious)", value = NULL, min = 0, step = 1),
+                     numericInput("target_y3_s2", "Target presumptive tests Year 3 (Ambitious)", value = NULL, min = 0, step = 1)
+                 ),
+                 tags$hr(),
+                 
+                 # Device & consumable costs (blue)
+                 div(class="blue-input",
+                     h4("NPOC device & consumable costs"),
+                     numericInput("npoc_device", "NPOC testing unit (USD)", value = 155, min = 0, step = 1),
+                     numericInput("specimen_prep", "Specimen preparation device (USD)", value = 180, min = 0, step = 1),
+                     numericInput("npoc_card_y1", "NPOC test card Year 1 (USD)", value = 3.6, min = 0, step = 0.01),
+                     numericInput("npoc_card_y2", "NPOC test card Year 2 & 3 (USD)", value = 2.5, min = 0, step = 0.01),
+                     numericInput("error_npoc_pct", "Error rate NPOC (%)", value = 2, min = 0, max = 100, step = 0.1),
+                     numericInput("npoc_warranty", "Annual service/warranty per NPOC device (USD)", value = 60, min = 0, step = 1)
+                 ),
+                 tags$hr(),
+                 
+                 downloadButton("download_results", "Download results (.xlsx)")
+    ),
+    
+    mainPanel(
+      tabsetPanel(
+        tabPanel("Instructions",
+                 fluidPage(
+                   h3("Instructions for Using the Cost Planning Tool"),
+                   
+                   h4("Tab: Country or Setting"),
+                   tags$ul(
+                     tags$li("Enter the name of your country."),
+                     tags$li("You may also customize this field to reflect a province, state, or district, depending on your analysis level.")
+                   ),
+                   
+                   h4("Tab: Baseline Infrastructure"),
+                   tags$ul(
+                     tags$li("This section calculates the existing mWRD infrastructure in your selected region or country."),
+                     tags$li("To determine the number of Xpert modules, multiply the number of machines by the number of modules per machine. Example: 10 machines × 4 modules = 40 modules."),
+                     tags$li("For TB LAMP, count one machine as one module."),
+                     tags$li("Enter the number of microscope sites (not mWRD sites) that you plan to replace with NPOC in Scenario 2.")
+                   ),
+                   
+                   h4("Tab: Local Epidemiology"),
+                   tags$ul(
+                     tags$li("Provide data from the previous year:"),
+                     tags$li("Total number of presumptive TB tests performed."),
+                     tags$li("Number of presumptive tests conducted using mWRD."),
+                     tags$li("Total number of bacteriologically positive TB cases, including results from microscopy and LCaNAAT testing.")
+                   ),
+                   
+                   h4("Tab: LCaNAAT Device & Consumable Costs"),
+                   tags$ul(
+                     tags$li("Enter cost details for your selected LCaNAAT platform (e.g., GeneXpert):"),
+                     tags$li("Price per test cartridge or consumable, based on your negotiated rates with GDF or other sources."),
+                     tags$li("Annual service charge per LCaNAAT, including warranty and other service-related costs."),
+                     tags$li("Error rate for LCaNAAT tests (for example, Xpert is typically around 5%)."),
+                     tags$li("Device cost, including software or related fees."),
+                     tags$li("Installation cost, covering installation, air conditioning, structural modifications, or other required services.")
+                   ),
+                   
+                   h4("Tab: Assumptions Used for Other Costs"),
+                   tags$ul(
+                     tags$li("If your country uses a hub-and-spoke model (collecting samples from peripheral sites and sending them to central LCaNAAT sites), complete the following fields:"),
+                     tags$li("Percentage of samples transferred (e.g., 10% of total samples)."),
+                     tags$li("Average sample transport cost (USD)."),
+                     tags$li("Once NPOC is introduced, sample transfers are expected to decrease, as NPOCs will be located at community or microscopy sites. Enter the new percentage based on your national rollout plan.")
+                   ),
+                   
+                   h5("Import Charges:"),
+                   tags$ul(
+                     tags$li("Import costs vary by country and may include shipping, customs, and handling fees."),
+                     tags$li("Estimate these as a percentage of the base price, based on previous procurements."),
+                     tags$li("Repeat the same process for devices")
+                   ),
+                   
+                   h5("Storage and Distribution Costs:"),
+                   tags$ul(
+                     tags$li("Include costs for warehousing consumables at central facilities and distribution to peripheral sites."),
+                     tags$li("Express these as a percentage of total consumable costs, based on past data."),
+                     tags$li("Repeat the same process for devices, noting that device storage and distribution costs are typically higher.")
+                   ),
+                   
+                   h4("Tab: Testing Targets"),
+                   tags$ul(
+                     tags$li("Define your testing targets for upcoming years under two scenarios:"),
+                     tags$li("Scenario 1: Continuation of current trends."),
+                     tags$li("Scenario 2: Ambitious scale-up, including replacement of all microscopy sites and an increased number of tests.")
+                   ),
+                   
+                   h4("Tab: NPOC Test Cost"),
+                   tags$ul(
+                     tags$li("Keep the default NPOC test price unless you have negotiated a lower rate."),
+                     tags$li("You can make warranty zero if you are not planning to buy the warranty for NPOC.")
+                   )
+                 )
+        ),
+      
+        tabPanel("Results summary",
+                 br(),
+                 h4(textOutput("country_header")),
+                 p(textOutput("npoc_required_txt")),
+                 br(),
+                 fluidRow(
+                   column(6,
+                          div(class="box",
+                              h4("Scenario 1 — Current testing trend"),
+                              DTOutput("summary_s1")
+                          )
+                   ),
+                   column(6,
+                          div(class="box",
+                              h4("Scenario 2 — More ambitious testing goals"),
+                              DTOutput("summary_s2")
+                          )
+                   )
+                 )
+        ),
+        
+        tabPanel("Intermediate Breakdown",
+                 br(),
+                 h4("Scenario 1 — Current testing trend"),
+                 fluidRow(
+                   column(6, div(class="box", h5("LCaNAAT breakdown"), DTOutput("break_LCaNAAT_s1"))),
+                   column(6, div(class="box", h5("NPOC breakdown"), DTOutput("break_npoc_s1")))
+                 ),
+                 tags$hr(),
+                 h4("Scenario 2 — More ambitious testing goals"),
+                 fluidRow(
+                   column(6, div(class="box", h5("LCaNAAT breakdown"), DTOutput("break_LCaNAAT_s2"))),
+                   column(6, div(class="box", h5("NPOC breakdown"), DTOutput("break_npoc_s2")))
+                 )
+        ),
+        
+        tabPanel("Plot",
+                 br(),
+                 plotOutput("costdiff_plot", height = "480px")
+        ),
+        tabPanel("Authors",
+                 br(),
+                 h3("Authors and Contributors"),
+                 tableOutput("authors_table"),br(),
+                 p(em("For any queries, please contact: pushpitasamina@gmail.com"))
+        
+        ),
+        tabPanel("Documentation",
+                 br(),
+                 h3("Formula Reference (Conceptual, No Numbers)"),
+                 tags$ul(
+                   tags$li(strong("Derived Values:")),
+                   tags$ul(
+                     tags$li(code("Required_NPOC_units = ceiling(Total_LCaNAAT_cartridges_available / 2)")),
+                     tags$li(code("LCaNAAT_machines_required = ceiling(Microscopy_sites_without_molecular_testing / 4)")),
+                     tags$li(code("Positivity_rate = Total_TB_cases / Presumptive_TB_tests")),
+                     tags$li(code("Samples_transferred = Total_tests * (Percent_referred / 100)"))
+                   ),
+                   tags$li(strong("Core Component Formulas:")),
+                   tags$ul(
+                     tags$li(code("Total_cartridge_cost = (Targets * (1 + Error_rate)) * Cartridge_price")),
+                     tags$li(code("Cartridge_import = Total_cartridge_cost * (Import_percentage / 100)")),
+                     tags$li(code("Cartridge_storage = Total_cartridge_cost * (Storage_percentage / 100)")),
+                     tags$li(code("Merged_cartridge_cost = Total_cartridge_cost + Cartridge_import + Cartridge_storage")),
+                     
+                     tags$li(code("Device_purchase_cost = Number_of_devices * (Device_unit_cost + Specimen_prep_cost)")),
+                     tags$li(code("Device_import = Device_purchase_cost * (Import_machine_percentage / 100)")),
+                     tags$li(code("Device_storage = Device_purchase_cost * (Storage_machine_percentage / 100)")),
+                     tags$li(code("Merged_device_cost = Device_purchase_cost + Device_import + Device_storage")),
+                     
+                     tags$li(code("Card_costs_by_year = (Targets * (1 + Error_NPOC)) * Card_unit_cost")),
+                     tags$li(code("Card_import = Card_costs_by_year * (Import_percentage / 100)")),
+                     tags$li(code("Card_storage = Card_costs_by_year * (Storage_percentage / 100)")),
+                     tags$li(code("Merged_card_cost = Card_costs_by_year + Card_import + Card_storage")),
+                     
+                     tags$li(code("DRTB_modules_cost = (Targets * Positivity_rate) * Cartridge_price")),
+                     tags$li(code("DRTB_import = DRTB_modules_cost * (Import_percentage / 100)")),
+                     tags$li(code("DRTB_storage = DRTB_modules_cost * (Storage_percentage / 100)")),
+                     tags$li(code("DRTB_merged = DRTB_modules_cost + DRTB_import + DRTB_storage"))
+                   ),
+                   
+                   tags$li(strong("Service & Maintenance:")),
+                   tags$ul(
+                     tags$li(code("Service_LCaNAAT_annual = Number_of_LCaNAAT_modules * Service_cost_per_module")),
+                     tags$li(code("Service_NPOC_annual = Number_of_NPOC_devices * NPOC_warranty_cost")),
+                     tags$li(code("Service_DRTB_adjusted = (Number_of_LCaNAAT_modules * Service_cost_per_module) * (1 - Change_in_LCaNAAT_tests_post_NPOC)"))
+                   ),
+                   
+                   tags$li(strong("Change in LCaNAAT Tests Post-NPOC:")),
+                   tags$ul(
+                     tags$li(code("Change_fraction = (Target_tests - (Target_tests * Positivity_rate)) / Target_tests"))
+                   ),
+                   
+                   tags$li(strong("Sample Transport Cost:")),
+                   tags$ul(
+                     tags$li(code("Transport_cost = Samples_transferred * Average_transport_cost")),
+                     tags$li(code("Samples_transferred = Targets * (Percent_referred / 100)"))
+                   ),
+                   
+                   tags$li(strong("Total Cost per Approach:")),
+                   tags$ul(
+                     tags$li(code("Total_LCaNAAT_cost = Merged_cartridge_cost + Service_LCaNAAT_annual + Transport_cost + Device_procurement_if_any")),
+                     tags$li(code("Total_NPOC_cost = Merged_device_cost + Merged_card_cost + DRTB_merged + Service_NPOC_annual + Service_DRTB_adjusted + Transport_cost"))
+                   )
+                 )
+        )
+      )
+    )
+  )
+)
+
+server <- function(input, output, session) {
+  # Derived values: required_npoc and positivity and LCaNAAT_machines_required
+  derived <- reactive({
+    req(input$LCaNAAT_modules, input$microscopy_sites, input$tb_cases, input$presumptive_tests)
+    required_npoc <- ceiling(as.numeric(input$LCaNAAT_modules) / 2)
+    LCaNAAT_machines_required <- ceiling(as.numeric(input$microscopy_sites) / 4)
+    positivity <- ifelse(as.numeric(input$presumptive_tests) > 0,
+                         as.numeric(input$tb_cases) / as.numeric(input$presumptive_tests),
+                         0)
+    list(required_npoc = required_npoc,
+         LCaNAAT_machines_required = LCaNAAT_machines_required,
+         positivity = positivity)
+  })
+  
+  output$country_header <- renderText({ paste0("Country / Setting: ", input$country) })
+  
+  # -------- Scenario 1 (Workload) ----------
+  calc_s1 <- reactive({
+    d <- derived()
+    targets <- c(as.numeric(input$target_y1), as.numeric(input$target_y2), as.numeric(input$target_y3))
+    
+    # percentages as decimals
+    p_import_module <- pct(input$import_module_pct)
+    p_storage_module <- pct(input$storage_module_pct)
+    p_import_machine <- pct(input$import_machine_pct)
+    p_storage_machine <- pct(input$storage_machine_pct)
+    p_referred_before <- pct(input$pct_referred)       # applies to LCaNAAT (pre-rollout)
+    p_referred_after_rollout <- pct(input$pct_referred_mol) # applies to NPOC (post-rollout) per your request
+    err_x <- pct(input$error_LCaNAAT_pct)
+    err_n <- pct(input$error_npoc_pct)
+    
+    price_module <- as.numeric(input$price_module)
+    service_module <- as.numeric(input$service_module)
+    avg_transport <- as.numeric(input$avg_transport_cost)
+    
+    # --- LCaNAAT (cartridge-related) components per year
+    cartridges_cost <- (targets * (1 + err_x)) * price_module                 # cartridges baseline cost
+    import_cartridges <- cartridges_cost * p_import_module
+    storage_cartridges <- cartridges_cost * p_storage_module
+    total_cartridge_cost <- cartridges_cost + import_cartridges + storage_cartridges
+    
+    service_LCaNAAT <- rep(as.numeric(input$LCaNAAT_modules) * service_module, 3)
+    # LCaNAAT uses pct_referred (before rollout) for sample transfer
+    transport_samples <- (targets * p_referred_before) * avg_transport
+    
+    # merged total LCaNAAT per year
+    total_LCaNAAT <- total_cartridge_cost + service_LCaNAAT + transport_samples
+    
+    # --- NPOC components (Scenario 1)
+    # device cost (machines purchased Y1 only) and import/storage applied Y1 only
+    device_cost_total <- d$required_npoc * (as.numeric(input$npoc_device) + as.numeric(input$specimen_prep))
+    device_cost_vec <- c(device_cost_total, 0, 0)
+    device_import <- device_cost_vec * p_import_machine
+    device_storage <- device_cost_vec * p_storage_machine
+    total_device_cost_incl <- device_cost_vec + device_import + device_storage
+    
+    # card costs per year (Y1 use Y1 price, Y2/Y3 use Y2)
+    npoc_cards <- c(
+      (targets[1] * (1 + err_n)) * as.numeric(input$npoc_card_y1),
+      (targets[2] * (1 + err_n)) * as.numeric(input$npoc_card_y2),
+      (targets[3] * (1 + err_n)) * as.numeric(input$npoc_card_y2)
+    )
+    npoc_cards_import <- npoc_cards * p_import_module
+    npoc_cards_storage <- npoc_cards * p_storage_module
+    total_card_cost_incl <- npoc_cards + npoc_cards_import + npoc_cards_storage
+    
+    # DRTB modules cost (tests for DR TB), merged import and storage
+    drtb_modules_cost <- (targets * d$positivity) * price_module
+    drtb_import <- drtb_modules_cost * p_import_module
+    drtb_storage <- drtb_modules_cost * p_storage_module
+    drtb_merged <- drtb_modules_cost + drtb_import + drtb_storage
+    
+    # service: NPOC device warranty applied annually; DRTB service maintenance for LCaNAAT modules adjusted by change fraction
+    service_npoc <- rep(d$required_npoc * as.numeric(input$npoc_warranty), 3)
+    # change fraction as per formula = (T1 - T1*positivity)/T1
+    change_LCaNAAT_s1 <- ifelse(targets[1] > 0, (targets[1] - (targets[1] * d$positivity)) / targets[1], 0)
+    service_maint_drtb_vec <- rep((as.numeric(input$LCaNAAT_modules) * service_module) * (1 - change_LCaNAAT_s1), 3)
+    
+    # -- NPOC transport for Scenario 1:
+    #  - samples still referred after rollout (user-input pct_referred_mol)
+    transport_npoc_referred_after_rollout <- (targets * p_referred_after_rollout) * avg_transport
+    #  - DRTB-specific transport calculated using positivity (these are extra DR-TB cartridge transports)
+    transport_npoc_drtb <- (targets * d$positivity) * avg_transport
+    # total transport for NPOC is both components combined
+    transport_npoc_total <- transport_npoc_referred_after_rollout + transport_npoc_drtb
+    
+    total_npoc <- total_device_cost_incl + total_card_cost_incl + drtb_merged + service_npoc + service_maint_drtb_vec + transport_npoc_total
+    
+    # build component tables for S1 (merged as requested)
+    LCaNAAT_breakdown <- data.frame(
+      Component = c("Total cartridge cost (incl import & storage)",
+                    "Service & maintenance (LCaNAAT)",
+                    "Sample transport"),
+      Year1 = c(total_cartridge_cost[1], service_LCaNAAT[1], transport_samples[1]),
+      Year2 = c(total_cartridge_cost[2], service_LCaNAAT[2], transport_samples[2]),
+      Year3 = c(total_cartridge_cost[3], service_LCaNAAT[3], transport_samples[3]),
+      stringsAsFactors = FALSE
+    )
+    LCaNAAT_breakdown$Total_3yr <- rowSums(LCaNAAT_breakdown[,2:4])
+    
+    npoc_breakdown <- data.frame(
+      Component = c("NPOC device cost (incl import & storage)",
+                    "NPOC test card cost (incl import & storage)",
+                    "DRTB module cost (incl import & storage)",
+                    "Service & maintenance (NPOC + DRTB)",
+                    "Sample transport (referred after rollout + DRTB)"),
+      Year1 = c(total_device_cost_incl[1], total_card_cost_incl[1], drtb_merged[1], (service_npoc[1] + service_maint_drtb_vec[1]), transport_npoc_total[1]),
+      Year2 = c(total_device_cost_incl[2], total_card_cost_incl[2], drtb_merged[2], (service_npoc[2] + service_maint_drtb_vec[2]), transport_npoc_total[2]),
+      Year3 = c(total_device_cost_incl[3], total_card_cost_incl[3], drtb_merged[3], (service_npoc[3] + service_maint_drtb_vec[3]), transport_npoc_total[3]),
+      stringsAsFactors = FALSE
+    )
+    npoc_breakdown$Total_3yr <- rowSums(npoc_breakdown[,2:4])
+    
+    list(
+      LCaNAAT = round(total_LCaNAAT, 2),
+      npoc = round(total_npoc, 2),
+      diff = round(total_LCaNAAT - total_npoc, 2),
+      LCaNAAT_break = LCaNAAT_breakdown,
+      npoc_break = npoc_breakdown
+    )
+  })
+  
+  # -------- Scenario 2 (Expanded / Ambitious) ----------
+  # NOTE: Scenario 2 logic unchanged from your previous working version (per your request)
+  calc_s2 <- reactive({
+    d <- derived()
+    targets <- c(as.numeric(input$target_y1_s2), as.numeric(input$target_y2_s2), as.numeric(input$target_y3_s2))
+    
+    p_import_module <- pct(input$import_module_pct)
+    p_storage_module <- pct(input$storage_module_pct)
+    p_import_machine <- pct(input$import_machine_pct)
+    p_storage_machine <- pct(input$storage_machine_pct)
+    p_referred_before <- pct(input$pct_referred)   # unchanged use here
+    err_x <- pct(input$error_LCaNAAT_pct)
+    err_n <- pct(input$error_npoc_pct)
+    
+    price_module <- as.numeric(input$price_module)
+    service_module <- as.numeric(input$service_module)
+    avg_transport <- as.numeric(input$avg_transport_cost)
+    
+    # LCaNAAT cartridges / import / storage
+    cartridges_cost_s2 <- (targets * (1 + err_x)) * price_module
+    import_cartridges_s2 <- cartridges_cost_s2 * p_import_module
+    storage_cartridges_s2 <- cartridges_cost_s2 * p_storage_module
+    total_cartridge_cost_s2 <- cartridges_cost_s2 + import_cartridges_s2 + storage_cartridges_s2
+    
+    service_LCaNAAT_s2 <- rep((as.numeric(input$LCaNAAT_modules) + d$required_npoc) * service_module, 3)
+    
+    # transport for LCaNAAT (scenario 2 keeps original logic, using pct_referred)
+    transport_samples_s2 <- (targets * p_referred_before) * avg_transport
+    
+    # procurement of devices (Y1 only)
+    machines_req <- d$LCaNAAT_machines_required
+    machines_procure_cost_total <- machines_req * as.numeric(input$LCaNAAT_4mod_cost)
+    machines_procure_vec <- c(machines_procure_cost_total, 0, 0)
+    machines_import_vec <- machines_procure_vec * p_import_machine
+    machines_storage_vec <- machines_procure_vec * p_storage_machine
+    machines_install_vec <- c(machines_req * as.numeric(input$install_per_machine), 0, 0)
+    
+    total_LCaNAAT_s2 <- total_cartridge_cost_s2 + service_LCaNAAT_s2 + transport_samples_s2 +
+      machines_procure_vec + machines_import_vec + machines_storage_vec + machines_install_vec
+    
+    # NPOC S2: device purchase (double), cards, DRTB merged, service, transport (unchanged)
+    npoc_machines_total <- (d$required_npoc + d$required_npoc) * (as.numeric(input$npoc_device) + as.numeric(input$specimen_prep))
+    npoc_machines_vec <- c(npoc_machines_total, 0, 0)
+    npoc_machines_import <- npoc_machines_vec * p_import_machine
+    npoc_machines_storage <- npoc_machines_vec * p_storage_machine
+    total_device_cost_incl_s2 <- npoc_machines_vec + npoc_machines_import + npoc_machines_storage
+    
+    npoc_cards_s2 <- c(
+      (targets[1] * (1 + err_n)) * as.numeric(input$npoc_card_y1),
+      (targets[2] * (1 + err_n)) * as.numeric(input$npoc_card_y2),
+      (targets[3] * (1 + err_n)) * as.numeric(input$npoc_card_y2)
+    )
+    npoc_cards_import_s2 <- npoc_cards_s2 * p_import_module
+    npoc_cards_storage_s2 <- npoc_cards_s2 * p_storage_module
+    total_card_cost_incl_s2 <- npoc_cards_s2 + npoc_cards_import_s2 + npoc_cards_storage_s2
+    
+    drtb_modules_s2 <- (targets * d$positivity) * price_module
+    drtb_import_s2 <- drtb_modules_s2 * p_import_module
+    drtb_storage_s2 <- drtb_modules_s2 * p_storage_module
+    drtb_merged_s2 <- drtb_modules_s2 + drtb_import_s2 + drtb_storage_s2
+    
+    service_npoc_s2 <- rep((d$required_npoc + d$required_npoc) * as.numeric(input$npoc_warranty), 3)
+    
+    change_LCaNAAT_s2 <- ifelse(targets[1] > 0, (targets[1] - (targets[1] * d$positivity)) / targets[1], 0)
+    service_maint_drtb_s2_vec <- rep(((as.numeric(input$LCaNAAT_modules) + d$required_npoc) * service_module) * (1 - change_LCaNAAT_s2), 3)
+    
+    # transport for npoc in S2: use positivity-based DR-TB sample transport (unchanged from earlier)
+    transport_npoc_s2 <- (targets * d$positivity) * avg_transport
+    
+    total_npoc_s2 <- total_device_cost_incl_s2 + total_card_cost_incl_s2 + drtb_merged_s2 + service_npoc_s2 + service_maint_drtb_s2_vec + transport_npoc_s2
+    
+    # Build breakdown tables for S2
+    LCaNAAT_breakdown_s2 <- data.frame(
+      Component = c("Total cartridge cost (incl import & storage)",
+                    "Device procurement & one-off import/storage (Y1)",
+                    "Service & maintenance (LCaNAAT)",
+                    "Sample transport"),
+      Year1 = c(total_cartridge_cost_s2[1], machines_procure_vec[1] + machines_import_vec[1] + machines_storage_vec[1] + machines_install_vec[1], service_LCaNAAT_s2[1], transport_samples_s2[1]),
+      Year2 = c(total_cartridge_cost_s2[2], machines_procure_vec[2] + machines_import_vec[2] + machines_storage_vec[2] + machines_install_vec[2], service_LCaNAAT_s2[2], transport_samples_s2[2]),
+      Year3 = c(total_cartridge_cost_s2[3], machines_procure_vec[3] + machines_import_vec[3] + machines_storage_vec[3] + machines_install_vec[3], service_LCaNAAT_s2[3], transport_samples_s2[3]),
+      stringsAsFactors = FALSE
+    )
+    LCaNAAT_breakdown_s2$Total_3yr <- rowSums(LCaNAAT_breakdown_s2[,2:4])
+    
+    npoc_breakdown_s2 <- data.frame(
+      Component = c("NPOC device cost (incl import & storage)",
+                    "NPOC test card cost (incl import & storage)",
+                    "DRTB module cost (incl import & storage)",
+                    "Service & maintenance (NPOC + DRTB)",
+                    "Sample transport"),
+      Year1 = c(total_device_cost_incl_s2[1], total_card_cost_incl_s2[1], drtb_merged_s2[1], (service_npoc_s2[1] + service_maint_drtb_s2_vec[1]), transport_npoc_s2[1]),
+      Year2 = c(total_device_cost_incl_s2[2], total_card_cost_incl_s2[2], drtb_merged_s2[2], (service_npoc_s2[2] + service_maint_drtb_s2_vec[2]), transport_npoc_s2[2]),
+      Year3 = c(total_device_cost_incl_s2[3], total_card_cost_incl_s2[3], drtb_merged_s2[3], (service_npoc_s2[3] + service_maint_drtb_s2_vec[3]), transport_npoc_s2[3]),
+      stringsAsFactors = FALSE
+    )
+    npoc_breakdown_s2$Total_3yr <- rowSums(npoc_breakdown_s2[,2:4])
+    
+    list(
+      LCaNAAT = round(total_LCaNAAT_s2, 2),
+      npoc = round(total_npoc_s2, 2),
+      diff = round(total_LCaNAAT_s2 - total_npoc_s2, 2),
+      LCaNAAT_break = LCaNAAT_breakdown_s2,
+      npoc_break = npoc_breakdown_s2
+    )
+  })
+  
+  # ---- Summary tables (results) ----
+  output$summary_s1 <- renderDT({
+    s1 <- calc_s1()
+    df <- data.frame(
+      Item = c("LCaNAAT cost", "NPOC cost", "Cost difference"),
+      Year1 = c(s1$LCaNAAT[1], s1$npoc[1], s1$diff[1]),
+      Year2 = c(s1$LCaNAAT[2], s1$npoc[2], s1$diff[2]),
+      Year3 = c(s1$LCaNAAT[3], s1$npoc[3], s1$diff[3]),
+      stringsAsFactors = FALSE
+    )
+    df$Total_3yr <- round(df$Year1 + df$Year2 + df$Year3, 2)
+    datatable(df, rownames = FALSE, options = list(dom = "t", scrollX = TRUE)) %>%
+      formatCurrency(c("Year1","Year2","Year3","Total_3yr"), "$", interval = 3,
+                     mark = ",",
+                     digits = 2) %>%
+      formatStyle("Item", target = "row",
+                  backgroundColor = styleEqual("Cost difference", "#fff2cc"),
+                  fontWeight = styleEqual("Cost difference", "700"))
+  })
+  
+  output$summary_s2 <- renderDT({
+    s2 <- calc_s2()
+    df <- data.frame(
+      Item = c("LCaNAAT cost", "NPOC cost", "Cost difference"),
+      Year1 = c(s2$LCaNAAT[1], s2$npoc[1], s2$diff[1]),
+      Year2 = c(s2$LCaNAAT[2], s2$npoc[2], s2$diff[2]),
+      Year3 = c(s2$LCaNAAT[3], s2$npoc[3], s2$diff[3]),
+      stringsAsFactors = FALSE
+    )
+    df$Total_3yr <- round(df$Year1 + df$Year2 + df$Year3, 2)
+   
+    datatable(df, rownames = FALSE, options = list(dom = "t", scrollX = TRUE)) %>%
+      formatCurrency(c("Year1","Year2","Year3","Total_3yr"), "$", interval = 3,
+                     mark = ",",
+                     digits = 2) %>%
+      formatStyle("Item", target = "row",
+                  backgroundColor = styleEqual("Cost difference", "#fff2cc"),
+                  fontWeight = styleEqual("Cost difference", "700"))
+  })
+  
+  # ---- Intermediate breakdown tables ----
+  output$break_LCaNAAT_s1 <- renderDT({
+    s1 <- calc_s1()
+    datatable(s1$LCaNAAT_break, rownames = FALSE, options = list(dom = "t", scrollX = TRUE)) %>%
+      formatCurrency(c("Year1","Year2","Year3","Total_3yr"), "$", interval = 3,
+                     mark = ",",
+                     digits = 2)
+  })
+  
+  output$break_npoc_s1 <- renderDT({
+    s1 <- calc_s1()
+    datatable(s1$npoc_break, rownames = FALSE, options = list(dom = "t", scrollX = TRUE)) %>%
+      formatCurrency(c("Year1","Year2","Year3","Total_3yr"), "$", interval = 3,
+                     mark = ",",
+                     digits = 2)
+  })
+  
+  output$break_LCaNAAT_s2 <- renderDT({
+    s2 <- calc_s2()
+    datatable(s2$LCaNAAT_break, rownames = FALSE, options = list(dom = "t", scrollX = TRUE)) %>%
+      formatCurrency(c("Year1","Year2","Year3","Total_3yr"), "$", interval = 3,
+                     mark = ",",
+                     digits = 2)
+  })
+  
+  output$break_npoc_s2 <- renderDT({
+    s2 <- calc_s2()
+    datatable(s2$npoc_break, rownames = FALSE, options = list(dom = "t", scrollX = TRUE)) %>%
+      formatCurrency(c("Year1","Year2","Year3","Total_3yr"), "$", interval = 3,
+                     mark = ",",
+                     digits = 2)
+  })
+  
+  # ---- Plots: Cost comparison for both scenarios ----
+  output$costdiff_plot <- renderPlot({
+    library(ggplot2)
+    library(scales)
+    library(dplyr)
+    library(tidyr)
+    
+    # ===== SCENARIO 1 =====
+    s1 <- calc_s1()
+    df_s1 <- data.frame(
+      Year = factor(c("Year1", "Year2", "Year3"), levels = c("Year1","Year2","Year3")),
+      LCaNAAT = s1$LCaNAAT,
+      NPOC = s1$npoc,
+      Diff = s1$diff
+    )
+    
+    df_s1_long <- df_s1 %>%
+      select(Year, LCaNAAT, NPOC) %>%
+      pivot_longer(cols = c("LCaNAAT", "NPOC"), names_to = "Category", values_to = "Cost")
+    
+    p1 <- ggplot(df_s1_long, aes(x = Year)) +
+      geom_col(aes(y = Cost, fill = Category),
+               position = position_dodge(width = 0.7),
+               width = 0.6, color = "black") +
+      geom_line(data = df_s1, aes(y = Diff, group = 1, color = "Cost difference"), size = 1.2) +
+      geom_point(data = df_s1, aes(y = Diff, color = "Cost difference"), size = 3) +
+      geom_text(aes(y = Cost, label = dollar(round(Cost, 0))),
+                position = position_dodge(width = 0.7), vjust = -0.5, size = 3.5) +
+      geom_text(data = df_s1, aes(y = Diff, label = dollar(round(Diff, 0))),
+                vjust = -1, color = "darkgreen", size = 3.5, fontface = "bold") +
+      scale_fill_manual(values = c("LCaNAAT" = "#1f77b4", "NPOC" = "#d62728")) +
+      scale_color_manual(values = c("Cost difference" = "darkgreen")) +
+      scale_y_continuous(labels = label_comma()) +
+      labs(
+        title = "Scenario 1: Cost differences between NPOC and LCaNAAT",
+        y = "Cost (USD)",
+        x = NULL,
+        fill = "",
+        color = ""
+      ) +
+      theme_minimal(base_size = 13) +
+      theme(
+        plot.title = element_text(face = "bold", size = 14),
+        legend.position = "bottom",
+        axis.text.x = element_text(size = 12),
+        axis.text.y = element_text(size = 11),
+        panel.grid.minor = element_blank(),
+        panel.grid.major.x = element_blank()
+      )
+    
+    # ===== SCENARIO 2 =====
+    s2 <- calc_s2()
+    df_s2 <- data.frame(
+      Year = factor(c("Year1", "Year2", "Year3"), levels = c("Year1","Year2","Year3")),
+      LCaNAAT = s2$LCaNAAT,
+      NPOC = s2$npoc,
+      Diff = s2$diff
+    )
+    
+    df_s2_long <- df_s2 %>%
+      select(Year, LCaNAAT, NPOC) %>%
+      pivot_longer(cols = c("LCaNAAT", "NPOC"), names_to = "Category", values_to = "Cost")
+    
+    p2 <- ggplot(df_s2_long, aes(x = Year)) +
+      geom_col(aes(y = Cost, fill = Category),
+               position = position_dodge(width = 0.7),
+               width = 0.6, color = "black") +
+      geom_line(data = df_s2, aes(y = Diff, group = 1, color = "Cost difference"), size = 1.2) +
+      geom_point(data = df_s2, aes(y = Diff, color = "Cost difference"), size = 3) +
+      geom_text(aes(y = Cost, label = dollar(round(Cost, 0))),
+                position = position_dodge(width = 0.7), vjust = -0.5, size = 3.5) +
+      geom_text(data = df_s2, aes(y = Diff, label = dollar(round(Diff, 0))),
+                vjust = -1, color = "darkgreen", size = 3.5, fontface = "bold") +
+      scale_fill_manual(values = c("LCaNAAT" = "#1f77b4", "NPOC" = "#d62728")) +
+      scale_color_manual(values = c("Cost difference" = "darkgreen")) +
+      scale_y_continuous(labels = label_comma()) +
+      labs(
+        title = "Scenario 2: Cost differences between NPOC and LCaNAAT",
+        y = "Cost (USD)",
+        x = NULL,
+        fill = "",
+        color = ""
+      ) +
+      theme_minimal(base_size = 13) +
+      theme(
+        plot.title = element_text(face = "bold", size = 14),
+        legend.position = "bottom",
+        axis.text.x = element_text(size = 12),
+        axis.text.y = element_text(size = 11),
+        panel.grid.minor = element_blank(),
+        panel.grid.major.x = element_blank()
+      )
+    
+    # Combine both plots vertically
+    library(patchwork)
+    p1 / p2
+  })
+  output$authors_table <- renderTable({
+    data.frame(
+      Role = c(
+        "Creator, Developer, & Implementer",
+        "Conceptualization, Guidance & Feedback",
+        "Conceptualization, Guidance & Feedback",
+        "Review & Oversight"
+      ),
+      Name_and_Credentials = c(
+        "Pushpita Samina",
+        "Puneet Dewan",
+        "Chase Mertz",
+        "Madhukar Pai"
+      ),
+      Affiliation = c(
+        "McMaster University, Hamilton, Canada",
+        "The Gates Foundation, Seattle, United States of America",
+        "The Gates Foundation, Seattle, United States of America",
+        "McGill University, Montreal, Canada"
+      )
+    )
+  })
+  
+  
+  # ---- Download Excel with summary and intermediate sheets ----
+  output$download_results <- downloadHandler(
+    filename = function() {
+      paste0("Cost_Planning_", gsub(" ", "_", tolower(input$country)), ".xlsx")
+    },
+    content = function(file) {
+      s1 <- calc_s1(); s2 <- calc_s2()
+      
+      wb <- createWorkbook()
+      addWorksheet(wb, "Summary")
+      dfsum <- data.frame(
+        Scenario = c(rep("Scenario 1 (Current testing trend)", 3), rep("Scenario 2 (More ambitious goals)", 3)),
+        Item = rep(c("LCaNAAT cost","NPOC cost","Cost difference"), 2),
+        Year1 = c(s1$LCaNAAT[1], s1$npoc[1], s1$diff[1], s2$LCaNAAT[1], s2$npoc[1], s2$diff[1]),
+        Year2 = c(s1$LCaNAAT[2], s1$npoc[2], s1$diff[2], s2$LCaNAAT[2], s2$npoc[2], s2$diff[2]),
+        Year3 = c(s1$LCaNAAT[3], s1$npoc[3], s1$diff[3], s2$LCaNAAT[3], s2$npoc[3], s2$diff[3]),
+        stringsAsFactors = FALSE
+      )
+      dfsum$Total_3yr <- round(dfsum$Year1 + dfsum$Year2 + dfsum$Year3, 2)
+      writeData(wb, "Summary", dfsum)
+      
+      addWorksheet(wb, "Intermediate_S1_LCaNAAT")
+      writeData(wb, "Intermediate_S1_LCaNAAT", s1$LCaNAAT_break)
+      addWorksheet(wb, "Intermediate_S1_NPOC")
+      writeData(wb, "Intermediate_S1_NPOC", s1$npoc_break)
+      
+      addWorksheet(wb, "Intermediate_S2_LCaNAAT")
+      writeData(wb, "Intermediate_S2_LCaNAAT", s2$LCaNAAT_break)
+      addWorksheet(wb, "Intermediate_S2_NPOC")
+      writeData(wb, "Intermediate_S2_NPOC", s2$npoc_break)
+      
+      saveWorkbook(wb, file, overwrite = TRUE)
+    }
+  )
+}
+
+shinyApp(ui, server)
